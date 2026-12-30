@@ -45,6 +45,13 @@ SELECT seq, received_at, cache_id, event_type, item_key, item_value
 FROM recording_events WHERE recording_id = '...' ORDER BY seq;
 ```
 
+Its metadata is in the `recordings` table. Labels are part of the `spec` column, so recordings can be found by them:
+
+```sql
+SELECT id, name, spec->'labels' AS labels, state, created_at, stopped_at
+FROM recordings WHERE spec->'labels'->>'team' = 'orders';
+```
+
 ## Commands
 
 | Command | |
