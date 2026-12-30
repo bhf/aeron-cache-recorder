@@ -91,10 +91,10 @@ cache also marks a gap.
 ## API
 
 ```
-POST   /api/v1/recordings            create and start             201 { id }
+POST   /api/v1/recordings            create and start             201
 GET    /api/v1/recordings            list, with status
 GET    /api/v1/recordings/:id        one recording, with status
-POST   /api/v1/recordings/:id/stop   flush and stop, keeping the data
+POST   /api/v1/recordings/:id/stop   flush and stop, keeping the data   202 if still flushing after 10 s
 DELETE /api/v1/recordings/:id        delete it and its events     409 if still recording
 GET    /healthz /readyz /metrics /openapi.json /openapi.yaml
 ```

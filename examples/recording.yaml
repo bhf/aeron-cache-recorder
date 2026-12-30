@@ -1,0 +1,3 @@
+# Run with: aeron-cache-recorder run --spec examples/recording.yaml
+cacheIds: [orders]
+wsUrl: ws://localhost:7071

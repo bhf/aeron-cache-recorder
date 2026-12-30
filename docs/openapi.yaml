@@ -1,0 +1,398 @@
+openapi: 3.1.0
+info:
+  title: aeron-cache-recorder
+  description: Record the live updates of Aeron caches into Postgres.
+  license:
+    name: MIT
+    identifier: MIT
+  version: 0.1.0
+paths:
+  /api/v1/recordings:
+    get:
+      tags:
+      - recordings
+      summary: List all recordings, newest first.
+      operationId: list
+      responses:
+        '200':
+          description: All recordings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RecordingInfo'
+        '503':
+          description: The database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+    post:
+      tags:
+      - recordings
+      summary: Create a recording and start it.
+      description: |-
+        Returns once it is stored. Connecting to the caches happens in the background and is retried until it
+        succeeds; see `status` for how it is going.
+      operationId: create
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordingSpec'
+        required: true
+      responses:
+        '201':
+          description: Created and starting
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingInfo'
+        '400':
+          description: Invalid spec
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '409':
+          description: The name is taken
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: The database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+  /api/v1/recordings/{id}:
+    get:
+      tags:
+      - recordings
+      summary: Get one recording.
+      operationId: get_one
+      parameters:
+      - name: id
+        in: path
+        description: Recording ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: The recording
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingInfo'
+        '404':
+          description: No such recording
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: The database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+    delete:
+      tags:
+      - recordings
+      summary: Delete a stopped recording and all its events.
+      operationId: delete
+      parameters:
+      - name: id
+        in: path
+        description: Recording ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: No such recording
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '409':
+          description: It has not been stopped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: The database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+  /api/v1/recordings/{id}/stop:
+    post:
+      tags:
+      - recordings
+      summary: Stop a recording, keeping its events.
+      description: |-
+        Waits up to 10 seconds for events already received to be stored. Stopping a stopped recording does
+        nothing. A stopped recording cannot be restarted. If the database is unavailable, updates still stop
+        being recorded at once, and the recording is marked stopped when the database returns.
+      operationId: stop
+      parameters:
+      - name: id
+        in: path
+        description: Recording ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Stopped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingInfo'
+        '202':
+          description: 'Stopping: still storing events'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingInfo'
+        '404':
+          description: No such recording
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: The database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+  /healthz:
+    get:
+      tags:
+      - ops
+      summary: Whether the process is running.
+      operationId: healthz
+      responses:
+        '200':
+          description: ''
+          content:
+            text/plain:
+              schema:
+                type: string
+  /metrics:
+    get:
+      tags:
+      - ops
+      summary: Metrics for the recordings running in this process, in Prometheus text format.
+      operationId: metrics
+      responses:
+        '200':
+          description: ''
+          content:
+            text/plain:
+              schema:
+                type: string
+  /readyz:
+    get:
+      tags:
+      - ops
+      summary: Whether the database can be reached.
+      operationId: readyz
+      responses:
+        '200':
+          description: ''
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: ''
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+components:
+  schemas:
+    BatchSpec:
+      type: object
+      description: 'When events are written: at `maxItems`, or `maxDelayMs` after the first one, whichever is sooner.'
+      properties:
+        maxDelayMs:
+          type: integer
+          format: int64
+          description: 0 to 60000.
+          default: 50
+          minimum: 0
+        maxItems:
+          type: integer
+          description: 1 to 10000.
+          default: 500
+          minimum: 0
+      additionalProperties: false
+    CacheKind:
+      type: string
+      enum:
+      - cache
+      - counter
+    CacheStatus:
+      type: object
+      required:
+      - cacheId
+      - connected
+      - reconnects
+      properties:
+        cacheId:
+          type: string
+        connected:
+          type: boolean
+        reconnects:
+          type: integer
+          format: int64
+          minimum: 0
+    ErrorBody:
+      type: object
+      description: Every error response has this body.
+      required:
+      - error
+      properties:
+        error:
+          type: string
+    Origin:
+      type: string
+      description: Who created a recording, which decides whether `serve` resumes it.
+      enum:
+      - api
+      - config
+      - cli
+    Recording:
+      type: object
+      description: A recording's metadata.
+      required:
+      - id
+      - spec
+      - origin
+      - createdAt
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        id:
+          type: string
+          format: uuid
+        origin:
+          $ref: '#/components/schemas/Origin'
+        spec:
+          $ref: '#/components/schemas/RecordingSpec'
+        stoppedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    RecordingInfo:
+      allOf:
+      - $ref: '#/components/schemas/Recording'
+      - type: object
+        required:
+        - state
+        properties:
+          state:
+            $ref: '#/components/schemas/RecordingState'
+          status:
+            oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/RecordingStatus'
+              description: Null if the recording is not running in this process.
+      description: A recording's metadata and, if it is running in this process, its live status.
+    RecordingSpec:
+      type: object
+      description: What to record. Stored as submitted, as the recording's metadata.
+      required:
+      - cacheIds
+      - wsUrl
+      properties:
+        batch:
+          $ref: '#/components/schemas/BatchSpec'
+        cacheIds:
+          type: array
+          items:
+            type: string
+          description: The caches to record, all of the same `kind`.
+        kind:
+          $ref: '#/components/schemas/CacheKind'
+        labels:
+          type: object
+          description: Free-form metadata.
+          additionalProperties:
+            type: string
+          propertyNames:
+            type: string
+        name:
+          type:
+          - string
+          - 'null'
+          description: Optional, but unique across all recordings, including stopped ones.
+        wsUrl:
+          type: string
+          description: Base URL of the WebSocket gateway, e.g. `ws://localhost:7071`.
+      additionalProperties: false
+    RecordingState:
+      type: string
+      enum:
+      - recording
+      - stopping
+      - stopped
+    RecordingStatus:
+      type: object
+      description: Counts are since this process started the recording.
+      required:
+      - caches
+      - written
+      - queued
+      - dropped
+      - skipped
+      properties:
+        caches:
+          type: array
+          items:
+            $ref: '#/components/schemas/CacheStatus'
+        dropped:
+          type: integer
+          format: int64
+          description: Updates lost because the database could not keep up.
+          minimum: 0
+        lastError:
+          type:
+          - string
+          - 'null'
+        queued:
+          type: integer
+          format: int64
+          description: Events waiting to be stored.
+          minimum: 0
+        skipped:
+          type: integer
+          format: int64
+          description: Updates lost because they could not be stored.
+          minimum: 0
+        written:
+          type: integer
+          format: int64
+          description: Events stored, including markers.
+          minimum: 0
+tags:
+- name: recordings
+  description: Start, inspect, stop and delete recordings
+- name: ops
+  description: Health and metrics
+

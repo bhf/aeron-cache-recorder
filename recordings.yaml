@@ -1,0 +1,21 @@
+# Example configuration. Run with: aeron-cache-recorder serve --config recordings.yaml
+# The database is set by the DATABASE_URL environment variable.
+
+server:
+  restAddr: "0.0.0.0:8080"
+
+database:
+  maxConnections: 10
+
+# Created at startup, or resumed if already recording. More can be added through the REST API.
+recordings:
+  - name: orders-audit
+    labels: { team: orders }
+    cacheIds: [orders, positions]
+    wsUrl: ws://localhost:7071
+
+  - name: request-counts
+    kind: counter
+    cacheIds: [request-counts]
+    wsUrl: ws://localhost:7071
+    batch: { maxItems: 2000, maxDelayMs: 500 }
