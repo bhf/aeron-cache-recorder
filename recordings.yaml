@@ -8,13 +8,22 @@ database:
   maxConnections: 10
 
 # Created at startup, or resumed if already recording. More can be added through the REST API.
+#
+# `name` and `labels` are stored with the recording, in the `recordings` table. The name is required here, and must be
+# unique across all recordings. Labels are optional, and can be any string pairs.
 recordings:
   - name: orders-audit
-    labels: { team: orders }
+    labels:
+      team: orders
+      environment: production
+      purpose: audit
     cacheIds: [orders, positions]
     wsUrl: ws://localhost:7071
 
   - name: request-counts
+    labels:
+      team: platform
+      environment: production
     kind: counter
     cacheIds: [request-counts]
     wsUrl: ws://localhost:7071

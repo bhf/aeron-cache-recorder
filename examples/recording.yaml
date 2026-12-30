@@ -1,3 +1,10 @@
 # Run with: aeron-cache-recorder run --spec examples/recording.yaml
+
+# Optional metadata, stored with the recording. A name can only be used once, so change or remove it to run this again.
+name: orders-debug-session
+labels:
+  team: orders
+  environment: staging
+
 cacheIds: [orders]
 wsUrl: ws://localhost:7071
