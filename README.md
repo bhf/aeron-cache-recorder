@@ -2,3 +2,98 @@
 
 ![img.png](https://raw.githubusercontent.com/bhf/aeron-cache/refs/heads/main/docs/images/header.png)
 
+
+[![CI](https://github.com/bhf/aeron-cache-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/bhf/aeron-cache-recorder/actions/workflows/ci.yml)
+
+Records the live updates of one or more Aeron caches into Postgres. One process runs many recordings, controlled by a
+REST API, a config file or the command line. It connects to the cache's WebSocket gateway through the
+[`aeron-cache-embedded`](https://github.com/bhf/aeron-cache-embedded) Rust client.
+
+A recording is **the changes seen while connected, not a copy of the cache**. Keys that existed before it started do not
+appear until they next change, and changes made during an outage are lost, though the gap itself is recorded. See
+[`docs/design.md`](docs/design.md) for how it works and its known limitations.
+
+## Quick start
+
+You need a Rust toolchain, a Postgres database, and an Aeron Cache with its WebSocket gateway enabled.
+
+```bash
+cargo build --release
+```
+
+```bash
+export DATABASE_URL=postgres://user:password@localhost:5432/recordings
+```
+
+```bash
+target/release/aeron-cache-recorder serve
+```
+
+The tables are created on first use. Start a recording:
+
+```bash
+curl -X POST localhost:8080/api/v1/recordings -H 'content-type: application/json' \
+  -d '{"name": "orders-audit", "cacheIds": ["orders"], "wsUrl": "ws://localhost:7071"}'
+```
+
+The response has the recording's `id`. Its events are in the database:
+
+```sql
+SELECT seq, received_at, cache_id, event_type, item_key, item_value
+FROM recording_events WHERE recording_id = '...' ORDER BY seq;
+```
+
+## Commands
+
+| Command | |
+|---|---|
+| `serve [--config recordings.yaml]` | Run the REST API. Resumes recordings that were running when it last ended, and creates those in the [config file](recordings.yaml) that do not exist yet. Only one can run per database. |
+| `run --spec recording.yaml` | Make a [single recording](examples/recording.yaml) until Ctrl-C, then print its details. |
+| `openapi [--format json]` | Print the OpenAPI document. |
+
+`DATABASE_URL` sets the database, and `RUST_LOG` the log level.
+
+## REST API
+
+```
+POST   /api/v1/recordings            create and start
+GET    /api/v1/recordings            list, with status
+GET    /api/v1/recordings/{id}       one recording, with status
+POST   /api/v1/recordings/{id}/stop  stop, keeping the events
+DELETE /api/v1/recordings/{id}       delete a stopped recording and its events
+GET    /healthz /readyz /metrics /openapi.json /openapi.yaml
+```
+
+There is no authentication, so do not expose it beyond a trusted network. The full description is in
+[`docs/openapi.yaml`](docs/openapi.yaml).
+
+A recording is described by:
+
+| Field | |
+|---|---|
+| `cacheIds` | The caches to record |
+| `wsUrl` | The WebSocket gateway, such as `ws://localhost:7071` |
+| `kind` | `cache` (default) or `counter` |
+| `name` | Optional, and unique across all recordings |
+| `labels` | Optional metadata, as string pairs |
+| `batch.maxItems`, `batch.maxDelayMs` | Events are written once there are this many (500), or this long after the first (50), whichever is sooner |
+
+## Events
+
+`event_type` is the cache's own (`ADD_ITEM`, `REMOVE_ITEM`, `CLEAR_CACHE`, `DELETE_CACHE`) or one of these markers:
+
+| Marker | Meaning |
+|---|---|
+| `CONNECTED` | Streaming from this cache started or resumed. Changes since this cache's previous event may be missing. |
+| `DISCONNECTED` | The connection was lost |
+| `DROPPED` | The database could not keep up, and `item_value` updates were lost |
+| `SKIPPED` | An update could not be stored, as it contained a NUL character |
+
+## Tests
+
+```bash
+TEST_DATABASE_URL=postgres://user:password@localhost:5432/postgres cargo test
+```
+
+The user must be able to create databases: each test makes its own, and removes it. Without `TEST_DATABASE_URL` the
+tests that need a database are skipped.
