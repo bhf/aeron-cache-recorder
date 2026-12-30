@@ -20,10 +20,35 @@ pub struct RecordingSpec {
     pub kind: CacheKind,
     /// The caches to record, all of the same `kind`.
     pub cache_ids: Vec<String>,
-    /// Base URL of the WebSocket gateway, e.g. `ws://localhost:7071`.
-    pub ws_url: String,
+    /// Base URL of the WebSocket gateway, e.g. `ws://localhost:7071`. Either this or `aeron` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_url: Option<String>,
+    /// The Aeron gateway, to use instead of `wsUrl`. Only in builds with the `aeron` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aeron: Option<AeronSpec>,
     #[serde(default)]
     pub batch: BatchSpec,
+}
+
+/// How to reach an Aeron gateway. It must use the default ports and stream ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AeronSpec {
+    #[serde(default)]
+    pub media: AeronMedia,
+    /// Host name or address of the gateway. Required for `udp`, and not used for `ipc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Directory of the media driver to use, on the recorder's machine. For `ipc` it must be the gateway's.
+    pub dir: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AeronMedia {
+    #[default]
+    Udp,
+    Ipc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -82,17 +107,10 @@ impl RecordingSpec {
                 return Err(format!("cache id {id:?} is listed twice"));
             }
         }
-        match url::Url::parse(&self.ws_url) {
-            Ok(u) if matches!(u.scheme(), "ws" | "wss") && u.has_host() => {
-                if u.query().is_some() || u.fragment().is_some() {
-                    return Err("wsUrl must not have a query or fragment".into());
-                }
-                // The spec is stored, and returned by the API.
-                if !u.username().is_empty() || u.password().is_some() {
-                    return Err("wsUrl must not contain credentials".into());
-                }
-            }
-            _ => return Err("wsUrl must be a ws:// or wss:// URL".into()),
+        match (&self.ws_url, &self.aeron) {
+            (Some(url), None) => validate_ws_url(url)?,
+            (None, Some(aeron)) => aeron.validate()?,
+            _ => return Err("exactly one of wsUrl and aeron is required".into()),
         }
         if !(1..=10_000).contains(&self.batch.max_items) {
             return Err("batch.maxItems must be between 1 and 10000".into());
@@ -101,6 +119,42 @@ impl RecordingSpec {
             return Err("batch.maxDelayMs must be at most 60000".into());
         }
         Ok(())
+    }
+}
+
+fn validate_ws_url(url: &str) -> Result<(), String> {
+    match url::Url::parse(url) {
+        Ok(u) if matches!(u.scheme(), "ws" | "wss") && u.has_host() => {
+            if u.query().is_some() || u.fragment().is_some() {
+                return Err("wsUrl must not have a query or fragment".into());
+            }
+            // The spec is stored, and returned by the API.
+            if !u.username().is_empty() || u.password().is_some() {
+                return Err("wsUrl must not contain credentials".into());
+            }
+            Ok(())
+        }
+        _ => Err("wsUrl must be a ws:// or wss:// URL".into()),
+    }
+}
+
+impl AeronSpec {
+    fn validate(&self) -> Result<(), String> {
+        if !cfg!(feature = "aeron") {
+            return Err(
+                "this build does not support aeron: use wsUrl, or build with the aeron feature".into(),
+            );
+        }
+        if !self.dir.starts_with('/') || has_nul(&self.dir) {
+            return Err("aeron.dir must be an absolute path".into());
+        }
+        match (self.media, &self.host) {
+            // It becomes part of an Aeron channel URI, so it must be nothing but a host.
+            (AeronMedia::Udp, Some(host)) if url::Host::parse(host).is_ok() => Ok(()),
+            (AeronMedia::Udp, _) => Err("aeron.host must be a host name or address, without a port".into()),
+            (AeronMedia::Ipc, None) => Ok(()),
+            (AeronMedia::Ipc, Some(_)) => Err("aeron.host is only for udp".into()),
+        }
     }
 }
 
@@ -156,6 +210,11 @@ mod tests {
             (r#"{"cacheIds":["a"],"wsUrl":"http://h"}"#, "ws://"),
             (r#"{"cacheIds":["a"],"wsUrl":"ws://u:p@h"}"#, "credentials"),
             (r#"{"cacheIds":["a"],"wsUrl":"ws://h","name":" "}"#, "blank"),
+            (r#"{"cacheIds":["a"]}"#, "exactly one"),
+            (
+                r#"{"cacheIds":["a"],"wsUrl":"ws://h","aeron":{"host":"h","dir":"/d"}}"#,
+                "exactly one",
+            ),
             (
                 r#"{"cacheIds":["a"],"wsUrl":"ws://h","batch":{"maxItems":0}}"#,
                 "maxItems",
@@ -166,6 +225,35 @@ mod tests {
             ),
         ] {
             let err = spec(json).expect_err(json);
+            assert!(err.contains(expected), "{json}: {err}");
+        }
+    }
+
+    #[test]
+    fn aeron_specs() {
+        let aeron = |json: &str| spec(&format!(r#"{{"cacheIds":["a"],"aeron":{json}}}"#));
+        if !cfg!(feature = "aeron") {
+            let err = aeron(r#"{"host":"h","dir":"/d"}"#).unwrap_err();
+            assert!(err.contains("does not support aeron"), "{err}");
+            return;
+        }
+        let default = aeron(r#"{"host":"h","dir":"/d"}"#).unwrap().aeron.unwrap();
+        assert_eq!(default.media, AeronMedia::Udp);
+        for good in [
+            r#"{"host":"10.0.0.1","dir":"/d"}"#,
+            r#"{"host":"[::1]","dir":"/d"}"#,
+            r#"{"media":"ipc","dir":"/d"}"#,
+        ] {
+            aeron(good).expect(good);
+        }
+        for (json, expected) in [
+            (r#"{"dir":"/d"}"#, "aeron.host"),
+            (r#"{"host":"h:7075","dir":"/d"}"#, "aeron.host"),
+            (r#"{"host":"h|mtu=9000","dir":"/d"}"#, "aeron.host"),
+            (r#"{"host":"h","dir":"d"}"#, "aeron.dir"),
+            (r#"{"media":"ipc","host":"h","dir":"/d"}"#, "only for udp"),
+        ] {
+            let err = aeron(json).expect_err(json);
             assert!(err.contains(expected), "{json}: {err}");
         }
     }

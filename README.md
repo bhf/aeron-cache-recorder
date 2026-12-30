@@ -8,7 +8,7 @@
 [![Release](https://github.com/bhf/aeron-cache-recorder/actions/workflows/release.yml/badge.svg)](https://github.com/bhf/aeron-cache-recorder/actions/workflows/release.yml)
 
 Records the live updates of one or more Aeron caches into Postgres. One process runs many recordings, controlled by a
-REST API, a config file or the command line. It connects to the cache's WebSocket gateway through the
+REST API, a config file or the command line. It connects to the cache's WebSocket or Aeron gateway through the
 [`aeron-cache-embedded`](https://github.com/bhf/aeron-cache-embedded) Rust client.
 
 A recording is **the changes seen while connected, not a copy of the cache**. Keys that existed before it started do not
@@ -17,7 +17,8 @@ appear until they next change, and changes made during an outage are lost, thoug
 
 ## Quick start
 
-You need a Rust toolchain, a Postgres database, and an Aeron Cache with its WebSocket gateway enabled.
+You need a Rust toolchain, a Postgres database, and an Aeron Cache with its WebSocket gateway enabled. To use its Aeron
+gateway instead, see [below](#recording-over-aeron).
 
 ```bash
 cargo build --release
@@ -94,10 +95,41 @@ A recording is described by:
 |---|---|
 | `cacheIds` | The caches to record |
 | `wsUrl` | The WebSocket gateway, such as `ws://localhost:7071` |
+| `aeron` | The Aeron gateway, [instead of `wsUrl`](#recording-over-aeron) |
 | `kind` | `cache` (default) or `counter` |
 | `name` | Optional, and unique across all recordings |
 | `labels` | Optional metadata, as string pairs |
 | `batch.maxItems`, `batch.maxDelayMs` | Events are written once there are this many (500), or this long after the first (50), whichever is sooner |
+
+## Recording over Aeron
+
+Give a recording `aeron` in place of `wsUrl`:
+
+```yaml
+aeron:
+  media: udp               # or ipc, if the gateway uses the same media driver
+  host: gateway-host       # only for udp
+  dir: /dev/shm/aeron      # the media driver's directory, on the recorder's machine
+```
+
+An Aeron media driver must be running next to the recorder, with its directory readable and writable by the recorder's
+user (65532 in the container image). In Kubernetes, that is usually a sidecar sharing an in-memory `emptyDir`.
+The gateway must use its default ports (7075 and 7076) and stream IDs.
+
+The container image supports Aeron. To build it yourself you need clang, libclang and CMake 3.30 or later:
+
+```bash
+cargo build --release --features aeron
+```
+
+The binary then needs `libaeron.so`, which the build leaves under `target/release/build`, on the library path.
+
+If the media driver stops, the Aeron library ends the whole recorder process, including its WebSocket recordings. Run
+it under something that restarts it, and `serve` resumes its recordings.
+
+Compared with WebSocket, a gateway that stops responding is noticed within seconds, and an empty value is recorded as
+`NULL`. With version 1.0.8 of the client, a burst of more than about 13,000 updates a second to one cache can lose
+some without a marker.
 
 ## Events
 
@@ -120,4 +152,5 @@ The user must be able to create databases: each test makes its own, and removes 
 tests that need a database are skipped.
 
 `scripts/e2e.sh` runs the end-to-end test against a real gateway from
-[`aeron-cache-patterns`](https://github.com/bhf/aeron-cache-patterns), on minikube or kind.
+[`aeron-cache-patterns`](https://github.com/bhf/aeron-cache-patterns), on minikube or kind. Set `PATTERN=aeron-gateway` to run it
+over Aeron.

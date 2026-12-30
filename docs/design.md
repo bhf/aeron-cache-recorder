@@ -7,7 +7,7 @@ alongside its events so that it can be replayed later.
 
 | In v1 | Not in v1 |
 |---|---|
-| Whole-cache streaming over WebSocket | SSE, bidi, Aeron gateway, key filters, patch mode |
+| Whole-cache streaming over WebSocket or Aeron | SSE, bidi, key filters, patch mode |
 | Caches and counter caches | Snapshot hydration, at start or on reconnect |
 | Many recordings per process, each of one or more caches | Replay, or reading events back through the API |
 | Postgres, one database per deployment | Other databases, partitioning, retention |
@@ -32,7 +32,9 @@ cache subscription ─────────────────┘       
 ```
 
 **Source.** Subscriptions use the `aeron-cache-embedded` Rust client (1.0.8 or later), which reconnects by itself and
-reports connection changes.
+reports connection changes. Over Aeron the recorder replaces the client when the connection is lost instead. The client
+would subscribe again on the same gateway session, and if the gateway had not noticed the loss it would then send every
+update twice. Aeron support is a build feature, as it needs a C toolchain.
 
 **Batching.** The writer flushes at `maxItems` events or `maxDelayMs` after the first one, whichever is sooner. Both
 are set per recording. A crash loses at most what has not been flushed.
@@ -110,6 +112,8 @@ GET    /healthz /readyz /metrics /openapi.json /openapi.yaml
 }
 ```
 
+In place of `wsUrl`, `"aeron": { "media": "udp", "host": "gateway", "dir": "/dev/shm/aeron" }` uses the Aeron gateway.
+
 `kind` is `cache` (default) or `counter`. `name`, `labels` and `batch` are optional.
 
 Status reports, per cache, whether it is connected, and per recording: events written, queued, dropped and failed,
@@ -144,10 +148,14 @@ the cache connection, stop the database, and kill and restart the recorder.
 - **Rejected writes can be streamed.** On aeron-cache 0.0.56, writing to a cache that does not exist returns
   `UNKNOWN_CACHE`, but subscribers still receive the `ADD_ITEM`, twice. The recorder cannot tell these from real
   events and would record them. Subscribing to a cache that does not exist also succeeds. This needs a server fix.
-- **Silent connection loss.** The client only notices a connection that is closed or reset. If the network drops
+- **Silent connection loss.** Over WebSocket, the client only notices a connection that is closed or reset. If the network drops
   traffic without closing it, the recording appears connected but receives nothing.
 - **Start of a connection.** The client reports `Connected` when the socket opens, slightly before the server has
   registered the subscription. A change in that window can be missed after the `CONNECTED` marker.
+- **Media driver loss.** The Aeron C library ends the process about 10 seconds after its media driver stops. `serve`
+  resumes its recordings when restarted, but events not yet written are lost.
+- **Bursts over Aeron.** Client 1.0.8 reads at most about 13,000 updates a second per cache, and the gateway discards
+  what it cannot deliver. The recorder is not told. Fixed by bhf/aeron-cache-embedded#41, once released.
 
 ## Build order
 

@@ -5,8 +5,15 @@ edition = "2021"
 license = "MIT"
 description = "Record the live updates of Aeron caches into Postgres."
 
+[features]
+default = []
+# Recording from an Aeron gateway. Needs a C toolchain, cmake and libclang to build the Aeron C client.
+aeron = ["aeron-cache-embedded-client/aeron"]
+# Runs the end-to-end test over Aeron, with a media driver inside the test.
+e2e-aeron = ["aeron", "dep:rusteron-media-driver"]
+
 [dependencies]
-# default-features = false leaves out the Aeron gateway transport, and with it the C toolchain.
+# default-features = false leaves out the Aeron gateway transport, which our `aeron` feature adds.
 aeron-cache-embedded-client = { git = "https://github.com/bhf/aeron-cache-embedded", tag = "rust-v1.0.8", default-features = false }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
@@ -22,6 +29,7 @@ utoipa = { version = "5", features = ["yaml", "uuid", "chrono"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 url = "2"
+rusteron-media-driver = { version = "=0.2.5", optional = true }
 
 [dev-dependencies]
 futures-util = "0.3"

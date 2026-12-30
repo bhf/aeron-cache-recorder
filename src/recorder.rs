@@ -221,16 +221,14 @@ impl Recorder {
         self.active.lock().unwrap().insert(recording.id, active.clone());
 
         for source in &active.sources {
-            let (active, source, kind, ws_url) =
-                (active.clone(), source.clone(), spec.kind, spec.ws_url.clone());
+            let (active, source, spec) = (active.clone(), source.clone(), spec.clone());
             // Never joined: connecting can block for longer than anyone should wait for a stop.
             std::thread::spawn(move || {
                 let on_error = |e| *active.stats.last_error.lock().unwrap() = Some(e);
                 source::run(
                     active.id,
                     source,
-                    kind,
-                    &ws_url,
+                    &spec,
                     active.queue.clone(),
                     &active.stop,
                     on_error,

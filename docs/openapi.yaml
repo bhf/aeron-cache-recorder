@@ -224,6 +224,28 @@ paths:
                 $ref: '#/components/schemas/ErrorBody'
 components:
   schemas:
+    AeronMedia:
+      type: string
+      enum:
+      - udp
+      - ipc
+    AeronSpec:
+      type: object
+      description: How to reach an Aeron gateway. It must use the default ports and stream ids.
+      required:
+      - dir
+      properties:
+        dir:
+          type: string
+          description: Directory of the media driver to use, on the recorder's machine. For `ipc` it must be the gateway's.
+        host:
+          type:
+          - string
+          - 'null'
+          description: Host name or address of the gateway. Required for `udp`, and not used for `ipc`.
+        media:
+          $ref: '#/components/schemas/AeronMedia'
+      additionalProperties: false
     BatchSpec:
       type: object
       description: 'When events are written: at `maxItems`, or `maxDelayMs` after the first one, whichever is sooner.'
@@ -319,8 +341,12 @@ components:
       description: What to record. Stored as submitted, as the recording's metadata.
       required:
       - cacheIds
-      - wsUrl
       properties:
+        aeron:
+          oneOf:
+          - type: 'null'
+          - $ref: '#/components/schemas/AeronSpec'
+            description: The Aeron gateway, to use instead of `wsUrl`. Only in builds with the `aeron` feature.
         batch:
           $ref: '#/components/schemas/BatchSpec'
         cacheIds:
@@ -343,8 +369,10 @@ components:
           - 'null'
           description: Optional, but unique across all recordings, including stopped ones.
         wsUrl:
-          type: string
-          description: Base URL of the WebSocket gateway, e.g. `ws://localhost:7071`.
+          type:
+          - string
+          - 'null'
+          description: Base URL of the WebSocket gateway, e.g. `ws://localhost:7071`. Either this or `aeron` is required.
       additionalProperties: false
     RecordingState:
       type: string
