@@ -9,7 +9,7 @@ alongside its events so that it can be replayed later.
 
 | In v1 | Not in v1 |
 |---|---|
-| Whole-cache streaming over WebSocket or SSE | Key filters, patch mode, bidi, Aeron gateway |
+| Whole-cache streaming over WebSocket | SSE, bidi, Aeron gateway, key filters, patch mode |
 | Caches and counter caches | Snapshot hydration, at start or on reconnect |
 | Many recordings per process, each of one or more caches | Replay, or reading events back through the API |
 | Postgres, one database per deployment | Other databases, partitioning, retention |
@@ -33,9 +33,8 @@ cache subscription ─────────────────┼─> bo
 cache subscription ─────────────────┘        one queue and one writer per recording
 ```
 
-**Sources.** WebSocket uses the `aeron-cache-embedded` Rust client (1.0.8 or later), which reconnects by itself and
-reports connection changes. The client has no SSE support, so the recorder has a small SSE reader behind the same
-internal interface, with the same reconnect behaviour. SSE carries the same JSON events as WebSocket.
+**Source.** Subscriptions use the `aeron-cache-embedded` Rust client (1.0.8 or later), which reconnects by itself and
+reports connection changes.
 
 **Batching.** The writer flushes at `maxItems` events or `maxDelayMs` after the first one, whichever is sooner. Both
 are set per recording. A crash loses at most what has not been flushed.
@@ -107,12 +106,12 @@ GET    /healthz /readyz /metrics /openapi.json /openapi.yaml
   "labels": { "team": "orders" },
   "kind": "cache",
   "cacheIds": ["orders", "positions"],
-  "source": { "type": "ws", "url": "ws://gateway:7071" },
+  "wsUrl": "ws://gateway:7071",
   "batch": { "maxItems": 500, "maxDelayMs": 50 }
 }
 ```
 
-`source.type` is `ws` or `sse`. `kind` is `cache` (default) or `counter`. `name`, `labels` and `batch` are optional.
+`kind` is `cache` (default) or `counter`. `name`, `labels` and `batch` are optional.
 
 Status reports, per cache, whether it is connected, and per recording: events written, queued, dropped and failed,
 the number of reconnects, and the last error. These are in memory and restart from zero. `/readyz` checks the
@@ -137,8 +136,8 @@ refuses to start if another instance holds it.
 
 ## Testing and CI
 
-The same layout as `aeron-cache-bridge`: format, lint and unit tests; end-to-end jobs for WebSocket and SSE against a
-gateway from `aeron-cache-patterns`, with Postgres; and an image published to `ghcr.io` on a `v*` tag. Tests also cut
+The same layout as `aeron-cache-bridge`: format, lint and unit tests; an end-to-end job against a gateway from
+`aeron-cache-patterns`, with Postgres; and an image published to `ghcr.io` on a `v*` tag. Tests also cut
 the cache connection, stop the database, and kill and restart the recorder.
 
 ## Known limitations from the server and client
@@ -151,7 +150,6 @@ the cache connection, stop the database, and kill and restart the recorder.
 
 ## Build order
 
-1. WebSocket recording into Postgres, with the API, CLI and CI.
-2. SSE source.
-3. Restart and failure tests, container image.
-4. A deployment pattern in `aeron-cache-patterns`.
+1. Recording into Postgres, with the API, CLI and CI.
+2. Restart and failure tests, container image.
+3. A deployment pattern in `aeron-cache-patterns`.
