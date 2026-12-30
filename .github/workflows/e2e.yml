@@ -7,8 +7,12 @@ on:
 
 jobs:
   e2e:
-    name: E2E (ws pattern, kind)
+    name: E2E (${{ matrix.pattern }} pattern, kind)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pattern: [ws, aeron-gateway]
     services:
       postgres:
         image: postgres:17
@@ -42,11 +46,16 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Install native build dependencies
+        if: matrix.pattern == 'aeron-gateway'
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev cmake libbsd-dev uuid-dev
+
       - name: Run
         run: scripts/e2e.sh
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
           CLUSTER: kind
+          PATTERN: ${{ matrix.pattern }}
           PATTERNS_DIR: ${{ github.workspace }}/aeron-cache-patterns
           KEEP: "1" # the runner is thrown away, and the diagnostics need the cluster
 
@@ -55,7 +64,7 @@ jobs:
         run: |
           kubectl get pods -A || true
           kubectl -n aeroncache-patterns describe pods || true
-          kubectl -n aeroncache-patterns logs -l app.kubernetes.io/name=aeroncache-ws --tail=300 || true
+          kubectl -n aeroncache-patterns logs --all-containers --prefix --tail=300 -l 'app.kubernetes.io/name in (aeroncache-ws, aeroncache-gateway)' || true
 
   image:
     name: Image

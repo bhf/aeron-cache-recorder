@@ -1,27 +1,89 @@
 //! The compiled binary recording from a real Aeron Cache.
 //!
-//! Skipped unless `RECORDER_E2E_WS_URL` is set. `scripts/e2e.sh` provides a gateway and runs this.
+//! Over WebSocket, or over Aeron with the `e2e-aeron` feature. Skipped unless `RECORDER_E2E_WS_URL`, or
+//! `RECORDER_E2E_AERON_HOST`, is set. `scripts/e2e.sh` provides a gateway and runs this.
 
 mod common;
 
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use aeron_cache_embedded_client::AeronBidiClient;
 use common::{test_db, TestDb};
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+/// The gateway under test, for the recorder and for the client that makes the changes.
+#[cfg(not(feature = "e2e-aeron"))]
+mod gateway {
+    pub use aeron_cache_embedded_client::AeronBidiClient as Client;
+
+    #[derive(Clone)]
+    pub struct Gateway(String);
+
+    impl Gateway {
+        pub fn from_env() -> Option<Self> {
+            std::env::var("RECORDER_E2E_WS_URL").ok().map(Self)
+        }
+
+        pub fn spec(&self) -> (&str, serde_json::Value) {
+            ("wsUrl", self.0.clone().into())
+        }
+
+        pub fn connect(&self) -> Client {
+            Client::connect(&self.0).unwrap()
+        }
+    }
+}
+
+#[cfg(feature = "e2e-aeron")]
+mod gateway {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    pub use aeron_cache_embedded_client::AeronGatewayClient as Client;
+    use rusteron_media_driver::testing::EmbeddedDriver;
+
+    #[derive(Clone)]
+    pub struct Gateway {
+        host: String,
+        driver: Arc<EmbeddedDriver>,
+    }
+
+    impl Gateway {
+        pub fn from_env() -> Option<Self> {
+            let host = std::env::var("RECORDER_E2E_AERON_HOST").ok()?;
+            let driver = Arc::new(EmbeddedDriver::launch().unwrap());
+            Some(Self { host, driver })
+        }
+
+        pub fn spec(&self) -> (&str, serde_json::Value) {
+            (
+                "aeron",
+                serde_json::json!({"host": self.host, "dir": self.driver.dir()}),
+            )
+        }
+
+        pub fn connect(&self) -> Client {
+            let client = Client::connect(self.driver.dir(), &self.host).unwrap();
+            assert!(client.await_connected(Duration::from_secs(30)));
+            client
+        }
+    }
+}
+
+use gateway::{Client, Gateway};
 
 /// Record one cache with `run` while `changes` is made to it, then interrupt it. Returns the events.
 async fn record(
     db: &TestDb,
     kind: &str,
     cache_id: &str,
-    ws_url: &str,
-    changes: fn(&AeronBidiClient, &str),
+    gateway: &Gateway,
+    changes: fn(&Client, &str),
 ) -> Vec<String> {
     let spec: PathBuf = std::env::temp_dir().join(format!("{cache_id}.yaml"));
-    let yaml = json!({"kind": kind, "cacheIds": [cache_id], "wsUrl": ws_url});
+    let (key, value) = gateway.spec();
+    let yaml = json!({"kind": kind, "cacheIds": [cache_id], key: value});
     std::fs::write(&spec, yaml.to_string()).unwrap();
     let recorder = tokio::process::Command::new(env!("CARGO_BIN_EXE_aeron-cache-recorder"))
         .args(["run", "--spec"])
@@ -46,9 +108,9 @@ async fn record(
     };
     // `CONNECTED` slightly precedes the server registering the subscription.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let (url, cache) = (ws_url.to_string(), cache_id.to_string());
-    tokio::task::spawn_blocking(move || changes(&AeronBidiClient::connect(&url).unwrap(), &cache))
-        .await
+    let (gateway, cache) = (gateway.clone(), cache_id.to_string());
+    std::thread::spawn(move || changes(&gateway.connect(), &cache))
+        .join()
         .unwrap();
     db.wait_for_events(id, 5).await;
 
@@ -68,24 +130,24 @@ async fn record(
 
 #[tokio::test]
 async fn records_caches_and_counters_from_a_real_gateway() {
-    let Ok(ws_url) = std::env::var("RECORDER_E2E_WS_URL") else {
-        eprintln!("skipping: set RECORDER_E2E_WS_URL to run the end-to-end test");
+    let Some(gateway) = Gateway::from_env() else {
+        eprintln!("skipping: no gateway to run the end-to-end test against");
         return;
     };
     let db = test_db().await.expect("TEST_DATABASE_URL is required");
     let unique = Uuid::new_v4().simple().to_string();
     let (cache, counters) = (format!("e2e-{unique}"), format!("e2e-counters-{unique}"));
-    let setup = (ws_url.clone(), cache.clone(), counters.clone());
-    tokio::task::spawn_blocking(move || {
-        let client = AeronBidiClient::connect(&setup.0).unwrap();
+    let setup = (gateway.clone(), cache.clone(), counters.clone());
+    std::thread::spawn(move || {
+        let client = setup.0.connect();
         client.create_cache(&setup.1).unwrap();
         client.put_item(&setup.1, "before", "not recorded").unwrap();
         client.create_counter_cache(&setup.2).unwrap();
     })
-    .await
+    .join()
     .unwrap();
 
-    let events = record(&db, "cache", &cache, &ws_url, |client, id| {
+    let events = record(&db, "cache", &cache, &gateway, |client, id| {
         client.put_item(id, "k", "v").unwrap();
         client.put_item(id, "json", r#"{"a":"é"}"#).unwrap();
         client.delete_item(id, "k").unwrap();
@@ -107,7 +169,7 @@ async fn records_caches_and_counters_from_a_real_gateway() {
     };
     assert_eq!(events.await, number(&cache, &expected));
 
-    let events = record(&db, "counter", &counters, &ws_url, |client, id| {
+    let events = record(&db, "counter", &counters, &gateway, |client, id| {
         client.put_counter(id, "hits", 5).unwrap();
         client.increment_counter(id, "hits", 2).unwrap();
         client.decrement_counter(id, "hits", 10).unwrap();
