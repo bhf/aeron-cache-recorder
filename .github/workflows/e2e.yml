@@ -1,0 +1,91 @@
+name: E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  e2e:
+    name: E2E (ws pattern, kind)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout aeron-cache-patterns
+        uses: actions/checkout@v4
+        with:
+          repository: bhf/aeron-cache-patterns
+          path: aeron-cache-patterns
+
+      # Only the binary: the patterns repo creates the cluster.
+      - name: Install kind
+        uses: helm/kind-action@v1.10.0
+        with:
+          install_only: true
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Run
+        run: scripts/e2e.sh
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+          CLUSTER: kind
+          PATTERNS_DIR: ${{ github.workspace }}/aeron-cache-patterns
+          KEEP: "1" # the runner is thrown away, and the diagnostics need the cluster
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A || true
+          kubectl -n aeroncache-patterns describe pods || true
+          kubectl -n aeroncache-patterns logs -l app.kubernetes.io/name=aeroncache-ws --tail=300 || true
+
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: aeron-cache-recorder
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check that it serves
+        run: |
+          docker run -d --name recorder --network host \
+            -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres aeron-cache-recorder
+          curl --fail --retry 15 --retry-delay 1 --retry-all-errors http://localhost:8080/readyz || { docker logs recorder; exit 1; }

@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod gateway;
+pub mod proxy;
 
 use std::future::Future;
 use std::time::{Duration, Instant};
