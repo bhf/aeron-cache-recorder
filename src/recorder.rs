@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::model::{Origin, RecordingSpec, StoredState};
-use crate::queue::Queue;
+use crate::queue::{Limits, Queue};
 use crate::source::{self, Source, StopSignal};
 use crate::store::{Recording, Store, StoreError};
 use crate::writer::{self, WriterStats};
@@ -136,6 +136,7 @@ impl Active {
 #[derive(Clone)]
 pub struct Recorder {
     store: Store,
+    limits: Limits,
     active: Arc<Mutex<HashMap<Uuid, Arc<Active>>>>,
 }
 
@@ -143,8 +144,14 @@ impl Recorder {
     pub fn new(store: Store) -> Self {
         Self {
             store,
+            limits: Limits::default(),
             active: Arc::default(),
         }
+    }
+
+    /// Change how much each recording started from now on queues before dropping updates.
+    pub fn with_queue_limits(self, limits: Limits) -> Self {
+        Self { limits, ..self }
     }
 
     pub fn store(&self) -> &Store {
@@ -205,7 +212,7 @@ impl Recorder {
                 .iter()
                 .map(|id| Arc::new(Source::new(id)))
                 .collect(),
-            queue: Arc::new(Queue::new(Default::default())),
+            queue: Arc::new(Queue::new(self.limits)),
             stats: WriterStats::default(),
             stop: StopSignal::default(),
             stopping: AtomicBool::new(false),

@@ -4,6 +4,8 @@
 
 
 [![CI](https://github.com/bhf/aeron-cache-recorder/actions/workflows/ci.yml/badge.svg)](https://github.com/bhf/aeron-cache-recorder/actions/workflows/ci.yml)
+[![E2E](https://github.com/bhf/aeron-cache-recorder/actions/workflows/e2e.yml/badge.svg)](https://github.com/bhf/aeron-cache-recorder/actions/workflows/e2e.yml)
+[![Release](https://github.com/bhf/aeron-cache-recorder/actions/workflows/release.yml/badge.svg)](https://github.com/bhf/aeron-cache-recorder/actions/workflows/release.yml)
 
 Records the live updates of one or more Aeron caches into Postgres. One process runs many recordings, controlled by a
 REST API, a config file or the command line. It connects to the cache's WebSocket gateway through the
@@ -53,6 +55,18 @@ FROM recording_events WHERE recording_id = '...' ORDER BY seq;
 
 `DATABASE_URL` sets the database, and `RUST_LOG` the log level.
 
+## Container image
+
+Published to `ghcr.io/bhf/aeron-cache-recorder` when a `v*` tag is pushed.
+
+```bash
+docker run --rm -p 8080:8080 -e DATABASE_URL=postgres://user:password@db:5432/recordings \
+  ghcr.io/bhf/aeron-cache-recorder:latest
+```
+
+To use a config file, mount it and pass `serve --config <path>`. In Kubernetes, run one replica and use the `Recreate`
+strategy: a new instance waits only 30 seconds for the previous one to finish. `/healthz` and `/readyz` are for probes.
+
 ## REST API
 
 ```
@@ -97,3 +111,6 @@ TEST_DATABASE_URL=postgres://user:password@localhost:5432/postgres cargo test
 
 The user must be able to create databases: each test makes its own, and removes it. Without `TEST_DATABASE_URL` the
 tests that need a database are skipped.
+
+`scripts/e2e.sh` runs the end-to-end test against a real gateway from
+[`aeron-cache-patterns`](https://github.com/bhf/aeron-cache-patterns), on minikube or kind.
