@@ -31,10 +31,8 @@ cache subscription ─────────────────┼─> bo
 cache subscription ─────────────────┘        one queue and one writer per recording
 ```
 
-**Source.** Subscriptions use the `aeron-cache-embedded` Rust client (1.0.8 or later), which reconnects by itself and
-reports connection changes. Over Aeron the recorder replaces the client when the connection is lost instead. The client
-would subscribe again on the same gateway session, and if the gateway had not noticed the loss it would then send every
-update twice. Aeron support is a build feature, as it needs a C toolchain.
+**Source.** Subscriptions use the `aeron-cache-embedded` Rust client (1.0.9 or later), which reconnects by itself and
+reports connection changes. Aeron support is a build feature, as it needs a C toolchain.
 
 **Batching.** The writer flushes at `maxItems` events or `maxDelayMs` after the first one, whichever is sooner. Both
 are set per recording. A crash loses at most what has not been flushed.
@@ -154,8 +152,9 @@ the cache connection, stop the database, and kill and restart the recorder.
   registered the subscription. A change in that window can be missed after the `CONNECTED` marker.
 - **Media driver loss.** The Aeron C library ends the process about 10 seconds after its media driver stops. `serve`
   resumes its recordings when restarted, but events not yet written are lost.
-- **Bursts over Aeron.** Client 1.0.8 reads at most about 13,000 updates a second per cache, and the gateway discards
-  what it cannot deliver. The recorder is not told. Fixed by bhf/aeron-cache-embedded#41, once released.
+- **Ephemeral cache restarts.** On aeron-cache 0.0.56, a gateway in front of an ephemeral (unclustered) cache does not
+  notice that its connection to the cache was replaced, and does not subscribe again. Recordings can then stay
+  connected but receive nothing, over either transport, until the recorder is restarted. This needs a server fix.
 
 ## Build order
 

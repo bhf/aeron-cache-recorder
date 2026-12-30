@@ -14,7 +14,7 @@ e2e-aeron = ["aeron", "dep:rusteron-media-driver"]
 
 [dependencies]
 # default-features = false leaves out the Aeron gateway transport, which our `aeron` feature adds.
-aeron-cache-embedded-client = { git = "https://github.com/bhf/aeron-cache-embedded", tag = "rust-v1.0.8", default-features = false }
+aeron-cache-embedded-client = { git = "https://github.com/bhf/aeron-cache-embedded", tag = "rust-v1.0.9", default-features = false }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
 serde = { version = "1", features = ["derive"] }
