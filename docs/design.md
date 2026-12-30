@@ -3,8 +3,6 @@
 Records the live updates of one or more Aeron caches into Postgres. Each recording has an ID and metadata, stored
 alongside its events so that it can be replayed later.
 
-**Status:** for review. No code yet.
-
 ## Scope
 
 | In v1 | Not in v1 |
@@ -43,11 +41,11 @@ are set per recording. A crash loses at most what has not been flushed.
 whose outcome is unknown cannot duplicate events. Failed writes are retried with backoff until they succeed.
 
 **Slow or unavailable database.** Reading from the cache never waits for the database, because a slow reader makes the
-gateway queue without limit. If the queue fills, new events are dropped, and a `DROPPED` event with the count is
+gateway queue without limit. If the queue fills (100,000 events or 64 MiB), new events are dropped, and a `DROPPED` event with the count is
 written once there is room.
 
-**Unstorable values.** Postgres text cannot hold a NUL character. If a batch is rejected for its contents, it is split
-to find the offending event, which is skipped and counted in `errors`, so one bad value cannot block a recording.
+**Unstorable values.** Postgres text cannot hold a NUL character. An event containing one is replaced by a `SKIPPED`
+event, so that one bad value cannot block a recording.
 
 ## Database
 
@@ -85,8 +83,9 @@ markers, which are ordinary rows so that gaps appear in sequence with the data:
 | `CONNECTED` | Streaming from this cache started or resumed |
 | `DISCONNECTED` | The connection was lost: changes until the next `CONNECTED` are missing |
 | `DROPPED` | The queue was full: `item_value` is the number of events lost |
+| `SKIPPED` | An event could not be stored: `item_key` is its key, if that could be |
 
-After a crash there is no `DISCONNECTED`, so a `CONNECTED` following anything other than a `DISCONNECTED` for the same
+After a restart there is no `DISCONNECTED`, so a `CONNECTED` following anything other than a `DISCONNECTED` for the same
 cache also marks a gap.
 
 ## API
@@ -145,6 +144,8 @@ the cache connection, stop the database, and kill and restart the recorder.
 - **Rejected writes can be streamed.** On aeron-cache 0.0.56, writing to a cache that does not exist returns
   `UNKNOWN_CACHE`, but subscribers still receive the `ADD_ITEM`, twice. The recorder cannot tell these from real
   events and would record them. Subscribing to a cache that does not exist also succeeds. This needs a server fix.
+- **Silent connection loss.** The client only notices a connection that is closed or reset. If the network drops
+  traffic without closing it, the recording appears connected but receives nothing.
 - **Start of a connection.** The client reports `Connected` when the socket opens, slightly before the server has
   registered the subscription. A change in that window can be missed after the `CONNECTED` marker.
 
