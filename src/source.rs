@@ -18,7 +18,6 @@ use crate::queue::{Event, Queue, CONNECTED, DISCONNECTED};
 
 const MIN_RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
-const END_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 #[cfg(feature = "aeron")]
 const AERON_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -84,8 +83,8 @@ impl Source {
     }
 }
 
-/// Stream `source` into `queue` until `stop`. The first connection is retried here, and so are later ones
-/// unless the client does that. Blocks, so it needs a thread of its own.
+/// Stream `source` into `queue` until `stop`. The first connection is retried here, and later ones by the
+/// client. Blocks, so it needs a thread of its own.
 pub fn run(
     recording: Uuid,
     source: Arc<Source>,
@@ -99,15 +98,11 @@ pub fn run(
         // The client's error type cannot be kept for longer than this statement.
         let result = subscribe(recording, &source, spec, &queue, stop).map_err(|e| e.to_string());
         match result {
-            Ok(subscription) if subscription.reconnects => {
+            Ok(subscription) => {
                 stop.wait();
+                // Elsewhere, as it can take seconds to give up on telling an Aeron gateway that is gone.
+                std::thread::spawn(move || drop(subscription));
                 break;
-            }
-            Ok(Subscription { handle, ended, .. }) => {
-                while !ended.load(Ordering::Acquire) && !stop.wait_for(END_CHECK_INTERVAL) {}
-                // Elsewhere, as it can take seconds to give up on telling a gateway that is gone.
-                std::thread::spawn(move || drop(handle));
-                delay = MIN_RETRY_DELAY;
             }
             Err(e) => {
                 tracing::warn!(%recording, cache = %source.cache_id, error = e, "could not connect, retrying");
@@ -120,14 +115,8 @@ pub fn run(
     source.connected.store(false, Ordering::Relaxed);
 }
 
-struct Subscription {
-    /// Unsubscribes when dropped.
-    handle: Box<dyn std::any::Any + Send>,
-    /// Whether the client recovers from a lost connection by itself.
-    reconnects: bool,
-    /// Set when the connection is lost, if the client does not recover.
-    ended: Arc<AtomicBool>,
-}
+/// Ends when dropped.
+type Subscription = Box<dyn std::any::Any + Send>;
 
 fn subscribe(
     recording: Uuid,
@@ -136,26 +125,13 @@ fn subscribe(
     queue: &Arc<Queue>,
     stop: &StopSignal,
 ) -> Result<Subscription, Box<dyn Error>> {
-    let reconnects = spec.aeron.is_none();
-    let ended = Arc::new(AtomicBool::new(false));
     let on_state = Arc::new({
-        let (source, queue, ended) = (source.clone(), queue.clone(), ended.clone());
-        move |state| {
-            if !ended.load(Ordering::Acquire) {
-                source.on_state(recording, state, &queue);
-                ended.store(
-                    !reconnects && state != ConnectionState::Connected,
-                    Ordering::Release,
-                );
-            }
-        }
+        let (source, queue) = (source.clone(), queue.clone());
+        move |state| source.on_state(recording, state, &queue)
     });
     let push = {
-        let (cache_id, queue, ended) = (source.cache_id.clone(), queue.clone(), ended.clone());
+        let (cache_id, queue) = (source.cache_id.clone(), queue.clone());
         move |event_type, item_key, item_value, request_id| {
-            if ended.load(Ordering::Acquire) {
-                return;
-            }
             queue.push(Event {
                 cache_id: cache_id.clone(),
                 event_type,
@@ -175,12 +151,7 @@ fn subscribe(
     let id = &source.cache_id;
 
     let Some(url) = &spec.ws_url else {
-        let handle = subscribe_aeron(source, spec, on_update, on_counter, on_state, stop)?;
-        return Ok(Subscription {
-            handle,
-            reconnects,
-            ended,
-        });
+        return subscribe_aeron(source, spec, on_update, on_counter, on_state, stop);
     };
     // The first URL is for HTTP commands, which are not used.
     let client = AeronCacheClient::new(String::new(), url.clone());
@@ -192,15 +163,9 @@ fn subscribe(
             client.subscribe_counter_updates_observed(id, false, Arc::new(on_counter), on_state)
         }
     }?;
-    Ok(Subscription {
-        handle: Box::new(subscription),
-        reconnects,
-        ended,
-    })
+    Ok(Box::new(subscription))
 }
 
-/// The client can recover from a lost connection, but if the gateway did not notice the loss it then sends every
-/// update twice. So `run` replaces the client instead.
 #[cfg(feature = "aeron")]
 fn subscribe_aeron(
     source: &Source,
@@ -209,7 +174,7 @@ fn subscribe_aeron(
     on_counter: impl Fn(CounterUpdateEvent) + Send + Sync + 'static,
     on_state: Arc<dyn Fn(ConnectionState) + Send + Sync>,
     stop: &StopSignal,
-) -> Result<Box<dyn std::any::Any + Send>, Box<dyn Error>> {
+) -> Result<Subscription, Box<dyn Error>> {
     use crate::model::AeronMedia;
     use aeron_cache_embedded_client::AeronGatewayClient;
 
@@ -253,7 +218,7 @@ fn subscribe_aeron(
     _: impl Fn(CounterUpdateEvent),
     _: Arc<dyn Fn(ConnectionState) + Send + Sync>,
     _: &StopSignal,
-) -> Result<Box<dyn std::any::Any + Send>, Box<dyn Error>> {
+) -> Result<Subscription, Box<dyn Error>> {
     Err("this build does not support Aeron".into())
 }
 

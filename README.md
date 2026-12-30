@@ -128,8 +128,7 @@ If the media driver stops, the Aeron library ends the whole recorder process, in
 it under something that restarts it, and `serve` resumes its recordings.
 
 Compared with WebSocket, a gateway that stops responding is noticed within seconds, and an empty value is recorded as
-`NULL`. With version 1.0.8 of the client, a burst of more than about 13,000 updates a second to one cache can lose
-some without a marker.
+`NULL`.
 
 ## Events
 
